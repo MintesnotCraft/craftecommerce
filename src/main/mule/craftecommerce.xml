@@ -1,0 +1,209 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<mule xmlns:db="http://www.mulesoft.org/schema/mule/db"
+	xmlns:jms="http://www.mulesoft.org/schema/mule/jms"
+	xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core" xmlns:file="http://www.mulesoft.org/schema/mule/file"
+	xmlns:http="http://www.mulesoft.org/schema/mule/http"
+	xmlns="http://www.mulesoft.org/schema/mule/core" xmlns:doc="http://www.mulesoft.org/schema/mule/documentation" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="
+http://www.mulesoft.org/schema/mule/db http://www.mulesoft.org/schema/mule/db/current/mule-db.xsd 
+http://www.mulesoft.org/schema/mule/jms http://www.mulesoft.org/schema/mule/jms/current/mule-jms.xsd http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+http://www.mulesoft.org/schema/mule/file http://www.mulesoft.org/schema/mule/file/current/mule-file.xsd
+http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd">
+	<flow name="order-file-ingestion-flow" doc:id="0c14db55-4a2a-4932-a356-3437e98c0188" >
+		<file:listener doc:name="On New or Updated File" doc:id="a5a2c33b-5c0e-4226-8504-43d4a2c65187" directory="C:\Users\craft\OneDrive\Desktop\CraftEcommerce\input">
+			<scheduling-strategy >
+				<fixed-frequency />
+			</scheduling-strategy>
+		</file:listener>
+		<logger level="INFO" doc:name="Logger" doc:id="98c77cba-29d6-4278-8f93-7fdfd27b16af" message='#["Processing " ++ attributes.fileName]'/>
+		<ee:transform doc:name="Transform Message" doc:id="2ab7522a-de44-4865-8325-a0b8d6746418" >
+			<ee:message >
+				<ee:set-payload ><![CDATA[%dw 2.0
+output application/json
+---
+payload map {
+  orderId: $.orderId,
+  customer: {
+    name: $.customerName
+  },
+  product: {
+    code: $.productCode,
+    quantity: $.quantity as Number,
+    price: $.price as Number
+  },
+  totalAmount: ($.quantity as Number) * ($.price as Number),
+  status: "NEW"
+}
+]]></ee:set-payload>
+			</ee:message>
+		</ee:transform>
+		<foreach doc:name="For Each" doc:id="276bf0e9-ba0e-4494-9399-a1f9a6952546" >
+			<choice doc:name="Choice" doc:id="e6bd453d-41d5-439a-9420-ac9f7e7c6549" >
+				<when expression="#[payload.product.quantity &lt;=0]">
+					<set-variable value="true" doc:name="Set Variable" doc:id="ddb54d24-2edc-4f09-87ff-4035fb55ec02" variableName="skipOrder"/>
+				</when>
+				<otherwise >
+					<set-variable value="false" doc:name="Set Variable" doc:id="ad6cf0a2-40f0-4947-a2bd-bfd701fde7e6" variableName="skipOrder"/>
+				</otherwise>
+			</choice>
+			<choice doc:name="Choice" doc:id="7821dce3-7918-4965-9852-7a0e89b517e8" >
+				<when expression='#[payload.totalAmount &gt; 10000]'>
+					<set-variable value="true" doc:name="Set Variable" doc:id="de68f515-49cb-4287-97a9-b9959b181fce" variableName="isHighValue"/>
+				</when>
+				<otherwise>
+					<set-variable value="false" doc:name="Set Variable" doc:id="579853cb-2763-4428-a0db-0f6003ed0146" variableName="isHighValue"/>
+				</otherwise>
+			</choice>
+			<choice doc:name="Choice" doc:id="7053f243-f964-46f8-abdc-596a8b7454a1" >
+				<when expression='#[vars.skipOrder ~= "false"]'>
+					<scatter-gather doc:name="Scatter-Gather" doc:id="bbe09fd8-5c06-4557-afa8-44dff2405724" >
+						<route >
+							<until-successful maxRetries="3" doc:name="Until Successful" doc:id="3d89ee03-d9b0-4353-9178-9278ba3baaa6" millisBetweenRetries="2000">
+						<jms:publish doc:name="Publish" doc:id="c33dc12a-fccb-4b67-b9cf-ad8534fd57ae" destination="ORDER.PROCESSING.QUEUE" config-ref="ActiveMQConnection"/>
+					</until-successful>
+						</route>
+						<route >
+							<db:insert doc:name="Insert" doc:id="ba7862b1-f635-4392-8cbb-4b92a8077644" config-ref="DatabaseConnection">
+							<db:sql><![CDATA[INSERT INTO craftecommerce.ORDERS
+(order_id, customer_name, product_code, quantity, total_amount, status, highvalue)
+VALUES
+(:orderId, :customerName, :productCode, :quantity, :totalAmount, :status, :highvalue)]]></db:sql>
+							<db:input-parameters><![CDATA[#[{
+ orderId: payload.orderId,
+ customerName: payload.customer.name,
+ productCode: payload.product.code,
+ quantity: payload.product.quantity,
+ totalAmount: payload.totalAmount,
+ status: payload.status,
+ highvalue: vars.isHighValue
+}]]]></db:input-parameters>
+						</db:insert>
+						</route>
+					</scatter-gather>
+				</when>
+			</choice>
+		</foreach>
+		<file:move doc:name="Move" doc:id="9ee30a42-ad63-445e-9d0f-a607da6e7911" sourcePath='#["C:\\Users\\craft\\OneDrive\\Desktop\\CraftEcommerce\\input\\" ++ attributes.fileName]' targetPath="C:\Users\craft\OneDrive\Desktop\CraftEcommerce\processed"/>
+	</flow>
+	<flow name="order-processing-queue-consumer" doc:id="f67d7cb7-5035-4687-993e-f778ee0d911e" >
+		<jms:listener doc:name="On New Message" doc:id="ba3b2586-1b83-4138-9b64-5185c12753a8" config-ref="ActiveMQConnection" destination="ORDER.PROCESSING.QUEUE"/>
+		<logger level="INFO" doc:name="Logger" doc:id="2eb0fb82-0c04-4724-92b4-4846e7eed3d2" message='#["Processing Order " ++ payload.orderId]'/>
+		<ee:transform doc:name="Transform Message" doc:id="d1ed2576-a1ff-48d0-bb56-e992e94d4b1b" >
+			<ee:message >
+				<ee:set-payload ><![CDATA[%dw 2.0
+output application/json
+---
+payload]]></ee:set-payload>
+			</ee:message>
+		</ee:transform>
+		<set-variable value="#[payload]" doc:name="Set Variable" doc:id="2727c3d6-493b-4fb9-b486-b46c2f0858ab" variableName="consumeddata"/>
+		<db:select doc:name="Select" doc:id="e4db2d50-644f-4885-b2da-2d765f7d4117" config-ref="DatabaseConnection">
+			<db:sql ><![CDATA[SELECT stock FROM craftecommerce.INVENTORY WHERE product_code = :productCode]]></db:sql>
+			<db:input-parameters ><![CDATA[#[{
+	 productCode: vars.consumeddata.product.code
+}]]]></db:input-parameters>
+		</db:select>
+		<choice doc:name="Choice" doc:id="5fd6d1f1-b0b2-4993-9aa6-009772d3acd2" >
+			<when expression="#[isEmpty(payload) or (payload[0].stock &lt; vars.consumeddata.product.quantity)]">
+				<scatter-gather doc:name="Scatter-Gather" doc:id="8004884b-74ef-4926-a48f-3e5dccd80186" >
+					<route >
+						<jms:publish doc:name="Publish" doc:id="e9706ecf-3a04-42b5-8569-e25d58d0a162" destination="ORDER.FAILED.QUEUE" config-ref="ActiveMQConnection"/>
+					</route>
+					<route >
+						<db:update doc:name="Update" doc:id="0c01d34b-fca5-4cce-bcd4-90f74dfa1bb6" config-ref="DatabaseConnection">
+							<db:sql ><![CDATA[UPDATE craftecommerce.ORDERS SET status='FAILED' WHERE order_id=:orderId;]]></db:sql>
+							<db:input-parameters ><![CDATA[#[{ 
+	orderId: vars.consumeddata.orderId
+}]]]></db:input-parameters>
+						</db:update>
+					</route>
+				</scatter-gather>
+			</when>
+			<otherwise >
+				<scatter-gather doc:name="Scatter-Gather" doc:id="9ef6863c-a743-4b50-93d0-600826e480e5" >
+					<route >
+						<db:update doc:name="Update" doc:id="fc02edc7-be8a-4505-af76-724382a6867d" config-ref="DatabaseConnection">
+							<db:sql ><![CDATA[UPDATE craftecommerce.INVENTORY
+SET stock = stock - :quantity
+WHERE product_code = :productCode]]></db:sql>
+							<db:input-parameters ><![CDATA[#[{
+ quantity: vars.consumeddata.product.quantity,
+ productCode: vars.consumeddata.product.code
+}]]]></db:input-parameters>
+						</db:update>
+					</route>
+					<route >
+						<db:update doc:name="Update" doc:id="2e5984c6-4f94-4612-80c8-2d87df37fe41" config-ref="DatabaseConnection">
+							<db:sql ><![CDATA[UPDATE craftecommerce.ORDERS SET status='COMPLETED' WHERE order_id=:orderId]]></db:sql>
+							<db:input-parameters ><![CDATA[#[{ 
+	orderId: vars.consumeddata.orderId
+}]]]></db:input-parameters>
+						</db:update>
+					</route>
+				</scatter-gather>
+			</otherwise>
+		</choice>
+		<ee:transform doc:name="Transform Message" doc:id="ab319529-cad4-42a0-8306-5b4a337363b5" >
+			<ee:message >
+				<ee:set-payload ><![CDATA[%dw 2.0
+output application/json
+---
+{
+	"Message": "Successfully Done"
+}]]></ee:set-payload>
+			</ee:message>
+		</ee:transform>
+	</flow>
+	<flow name="daily-report-scheduler" doc:id="e0fa5fb5-2105-4728-9731-e2e8f611b475" >
+		<scheduler doc:name="Scheduler" doc:id="448aae22-bb9e-41d2-b6a7-57f512c2ed25" >
+			<scheduling-strategy >
+				<cron expression="0 0 0 * * ?" />
+			</scheduling-strategy>
+		</scheduler>
+		<db:select doc:name="Select" doc:id="ea90bbd0-9472-44b8-be6c-34d93013927e" config-ref="DatabaseConnection">
+			<db:sql ><![CDATA[SELECT
+COUNT(*) total_orders,
+SUM(CASE WHEN status='COMPLETED' THEN 1 ELSE 0 END) success_orders,
+SUM(CASE WHEN status='FAILED' THEN 1 ELSE 0 END) failed_orders,
+SUM(total_amount) total_revenue
+FROM craftecommerce.ORDERS]]></db:sql>
+		</db:select>
+		<ee:transform doc:name="Transform Message" doc:id="28ac7520-0bd3-441c-8bf7-79e97159cd5a" >
+			<ee:message >
+				<ee:set-payload ><![CDATA[%dw 2.0
+output application/csv
+---
+payload]]></ee:set-payload>
+			</ee:message>
+		</ee:transform>
+		<file:write doc:name="Write" doc:id="5dd0558c-749b-4785-9d1b-dc65fa3f2e67" path="#['C:\\Users\\craft\\OneDrive\\Desktop\\CraftEcommerce\\daily-report\\' ++ now() as String { format: 'yyyy-MM-dd_HH-mm-ss'} ++ &quot;-report.csv&quot;]"/>
+	</flow>
+	<flow name="inventory-check-scheduler" doc:id="a55c4f7f-fd03-425a-9161-abb5d564d4ad" >
+		<scheduler doc:name="Scheduler" doc:id="b04dd5bf-1a9d-476e-9e98-ed2b87443786" >
+			<scheduling-strategy >
+				<fixed-frequency />
+			</scheduling-strategy>
+		</scheduler>
+		<db:select doc:name="Select" doc:id="b27f5574-dd2c-46a6-9432-8760acdce1da" config-ref="DatabaseConnection">
+			<db:sql ><![CDATA[select * from craftecommerce.INVENTORY where stock=0;]]></db:sql>
+		</db:select>
+		<ee:transform doc:name="Transform Message" doc:id="09108999-08e0-4b55-92bb-0d9a2c8417b8" >
+			<ee:message >
+				<ee:set-payload ><![CDATA[%dw 2.0
+output application/json
+---
+payload]]></ee:set-payload>
+			</ee:message>
+		</ee:transform>
+		<choice doc:name="Choice" doc:id="64d43f71-b771-4112-8f99-0d2d81a5f912" >
+			<when expression="#[!(isEmpty(payload))]">
+				<parallel-foreach doc:name="Parallel For Each" doc:id="6787d32f-ecb8-4d0a-be2b-71258e371c2c">
+			<jms:publish doc:name="Publish" doc:id="75cfd24c-0113-4e2f-92bc-f12f30589d4d" config-ref="ActiveMQConnection" destination="ORDER.INVENTORY.WARNING.QUEUE"/>
+		</parallel-foreach>
+				<logger level="INFO" doc:name="Logger" doc:id="eb62a7f5-0fe1-4a3c-a0b4-d37e4d5efe48" message='#[""]'/>
+			</when>
+		</choice>
+	</flow>
+	
+</mule>
